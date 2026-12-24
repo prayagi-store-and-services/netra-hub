@@ -1,3 +1,13 @@
+## 1.5.12 - First-run setup: your profile, 3 emergency contacts, a test SMS
+
+- Fresh installs now start with a 5-step setup instead of dropping straight into the dashboard: what the app does and does not promise, the SMS / location / notification permissions, your name and age, at least 3 emergency contacts (maximum 5), and a test SMS that has to reach each contact before setup counts as finished.
+- The test message is clearly marked "TEST ONLY" and says that Android does not confirm delivery.
+- Already using the app? If every required permission is already granted, setup does not block you - the app opens as before and a reminder card stays until the profile, 3 contacts and the test SMS are done. If a permission is still missing, setup shows instead.
+- The readiness card states what is actually missing (profile, contacts, SMS permission, location, notifications) instead of showing "Ready" when it is not.
+
+### Verification limits
+- Automated CI evidence only (Android CI and the setup unit tests). Real SMS delivery, physical-phone setup and a real SOS are NOT VERIFIED on a device.
+
 ## 1.5.11 - Announcements no longer interrupt your media
 
 - When a video, song or any other media is playing, spoken announcements are now skipped instead of cutting in. Your media is never paused, ducked or taken over by the app.

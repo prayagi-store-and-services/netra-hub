@@ -100,4 +100,41 @@ class OnboardingRobolectricTest {
         SosStore.removeContact(context, "+15550103")
         assertFalse(OnboardingStore.isOnboardingComplete(context))
     }
+
+    /** Owner rule Q136 = 1: gate follows permission state, not "first launch". */
+    @Test
+    fun testGateMatrix() {
+        // Fresh install, nothing completed -> full setup.
+        assertTrue(OnboardingStore.shouldShowOnboarding(completed = false, ranBefore = false, permissionsComplete = true))
+        assertTrue(OnboardingStore.shouldShowOnboarding(completed = false, ranBefore = false, permissionsComplete = false))
+        // Existing install, every required permission granted -> straight in.
+        assertFalse(OnboardingStore.shouldShowOnboarding(completed = false, ranBefore = true, permissionsComplete = true))
+        // Existing install with a permission still pending -> setup.
+        assertTrue(OnboardingStore.shouldShowOnboarding(completed = false, ranBefore = true, permissionsComplete = false))
+        // Already complete -> never gate, whatever the permissions are now.
+        assertFalse(OnboardingStore.shouldShowOnboarding(completed = true, ranBefore = true, permissionsComplete = false))
+        assertFalse(OnboardingStore.shouldShowOnboarding(completed = true, ranBefore = false, permissionsComplete = false))
+    }
+
+    @Test
+    fun testFreshEnvironmentGatesAndDoesNotRemind() {
+        // In a clean Robolectric environment there is no prior run marker, so the gate shows
+        // and the in-app reminder (which is only for skipped existing installs) stays off.
+        assertTrue(OnboardingStore.shouldShowOnboarding(context))
+        assertFalse(OnboardingStore.shouldRemindInApp(context))
+    }
+
+    @Test
+    fun testCompletedInstallNeverGates() {
+        SosStore.saveProfile(context, "Jane Doe", "28", "")
+        SosStore.addContact(context, "+15550101")
+        SosStore.addContact(context, "+15550102")
+        SosStore.addContact(context, "+15550103")
+        OnboardingStore.setContactTestSmsVerified(context, "+15550101", true)
+        OnboardingStore.setContactTestSmsVerified(context, "+15550102", true)
+        OnboardingStore.setContactTestSmsVerified(context, "+15550103", true)
+        OnboardingStore.setOnboardingComplete(context, true)
+        assertFalse(OnboardingStore.shouldShowOnboarding(context))
+        assertFalse(OnboardingStore.shouldRemindInApp(context))
+    }
 }

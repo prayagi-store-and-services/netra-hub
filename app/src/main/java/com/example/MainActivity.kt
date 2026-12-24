@@ -98,18 +98,28 @@ open class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    val onboardingDone = remember { com.example.onboarding.OnboardingStore.isOnboardingComplete(this@MainActivity) }
-                    var isCompleted by remember { mutableStateOf(onboardingDone) }
-                    
-                    if (!isCompleted) {
+                    // Owner rule (Q136 = 1): the gate follows permission state, not "first launch".
+                    // Fresh install -> setup. Existing install with all permissions -> straight in.
+                    val gateNeeded = remember { com.example.onboarding.OnboardingStore.shouldShowOnboarding(this@MainActivity) }
+                    var showOnboarding by remember { mutableStateOf(gateNeeded) }
+                    val remindNeeded = remember { com.example.onboarding.OnboardingStore.shouldRemindInApp(this@MainActivity) }
+                    var showReminder by remember { mutableStateOf(remindNeeded) }
+
+                    if (showOnboarding) {
                         com.example.onboarding.OnboardingScreen(
                             onOnboardingCompleted = {
-                                isCompleted = true
+                                showOnboarding = false
                                 recreate()
                             }
                         )
                     } else {
                         androidx.compose.foundation.layout.Column {
+                            if (showReminder) {
+                                com.example.onboarding.SetupReminderCard(
+                                    onOpenSetup = { showOnboarding = true },
+                                    onDismiss = { showReminder = false }
+                                )
+                            }
                             androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.weight(1f)) {
                                 MainScreen(viewModel = viewModel)
                             }
