@@ -54,4 +54,53 @@ object OnboardingStore {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().clear().apply()
     }
+
+    /**
+     * Whether this phone already ran the app before this version. A fresh install has
+     * lastUpdateTime == firstInstallTime; an install that was updated does not. Used only to
+     * decide whether the first-run gate applies, never to hide a real safety problem.
+     */
+    fun hasRunBefore(context: Context): Boolean {
+        return try {
+            @Suppress("DEPRECATION")
+            val info = context.packageManager.getPackageInfo(context.packageName, 0)
+            info.lastUpdateTime > info.firstInstallTime
+        } catch (_: Throwable) {
+            false // unknown: treat as a fresh install, so the gate shows
+        }
+    }
+
+    /** SMS, location and (Android 13+) notification permission are the ones SOS depends on. */
+    fun permissionsComplete(context: Context): Boolean {
+        val sms = context.checkSelfPermission(android.Manifest.permission.SEND_SMS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val location = context.checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED ||
+            context.checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        val notifications = if (android.os.Build.VERSION.SDK_INT >= 33) {
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+                android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else true
+        return sms && location && notifications
+    }
+
+    /**
+     * Owner rule (24 Dec 2026, Q136 = 1): the gate follows permission state, not "first launch".
+     * Fresh install -> full setup. Existing install with every required permission -> straight in.
+     * Existing install with any permission still missing -> setup.
+     */
+    internal fun shouldShowOnboarding(completed: Boolean, ranBefore: Boolean, permissionsComplete: Boolean): Boolean =
+        when {
+            completed -> false
+            !ranBefore -> true
+            else -> !permissionsComplete
+        }
+
+    fun shouldShowOnboarding(context: Context): Boolean =
+        shouldShowOnboarding(isOnboardingComplete(context), hasRunBefore(context), permissionsComplete(context))
+
+    /** Existing install that skipped the gate but is still missing profile, contacts or the test SMS. */
+    fun shouldRemindInApp(context: Context): Boolean =
+        !isOnboardingComplete(context) && !shouldShowOnboarding(context)
 }
