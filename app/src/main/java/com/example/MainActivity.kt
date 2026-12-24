@@ -102,9 +102,21 @@ open class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    androidx.compose.foundation.layout.Column {
-                        androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.weight(1f)) {
-                            MainScreen(viewModel = viewModel)
+                    val onboardingDone = remember { com.example.onboarding.OnboardingStore.isOnboardingComplete(this@MainActivity) }
+                    var isCompleted by remember { mutableStateOf(onboardingDone) }
+                    
+                    if (!isCompleted) {
+                        com.example.onboarding.OnboardingScreen(
+                            onOnboardingCompleted = {
+                                isCompleted = true
+                                recreate()
+                            }
+                        )
+                    } else {
+                        androidx.compose.foundation.layout.Column {
+                            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.weight(1f)) {
+                                MainScreen(viewModel = viewModel)
+                            }
                         }
                     }
                 }
