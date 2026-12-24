@@ -16,9 +16,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import com.example.ui.MainScreen
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.ui.unit.dp
 import com.example.ui.MainViewModel
 import com.example.ui.theme.NetraTheme
 
@@ -28,7 +25,6 @@ open class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
-        // Legacy update intents are inert; updates are handled only by Netra Ecosystem.
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -54,18 +50,16 @@ open class MainActivity : ComponentActivity() {
             return
         }
         com.example.festival.JayMataDi.greetIfDue(this)
-        // Best-effort retirement of legacy updater state must never prevent launch.
+        
         val cleanupContext = applicationContext
         Thread {
             try {
                 com.example.update.AutomaticUpdateNotice.start(cleanupContext)
-                // Launch-time metadata check; self-throttled to one network attempt per 6 hours.
                 com.example.update.AutomaticUpdateNotice.check(cleanupContext)
             }
-            catch (_: Exception) { /* No updater can run even if old cache cleanup fails. */ }
+            catch (_: Exception) { }
         }.start()
-        // Anonymous daily usage count (+1 on a public counter, nothing else). The user can turn it off in Settings.
-        // Automatic crash reports: a crash saved last time is sent now, in the background. No personal data.
+        
         com.example.stats.CrashReporter.install(this)
         val usageCtx = applicationContext
         Thread { com.example.stats.UsagePing.pingIfDue(usageCtx) }.start()
@@ -74,24 +68,26 @@ open class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         com.example.util.LoggingManager.init(applicationContext)
 
-        // The screen is kept on only when the user explicitly enabled it in Settings (default off).
         com.example.monitoring.KeepScreenOnPreference.apply(this)
 
-        // Start Foreground Service to keep app running in the background if permission is already granted
-        val hasLocationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
-            checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
-
-        if (hasLocationPermission && com.example.monitoring.MonitoringPreference.isEnabled(this)) {
-            com.example.data.engine.SafetyCheckTrigger.onPermissionGranted(applicationContext)
-            val serviceIntent = Intent(this, NetraForegroundService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(serviceIntent)
+        // Only start monitoring services and safety check triggers if onboarding is fully complete
+        val onboardingComplete = com.example.onboarding.OnboardingStore.isOnboardingComplete(this)
+        if (onboardingComplete) {
+            val hasLocationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
+                checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
             } else {
-                startService(serviceIntent)
+                true
+            }
+
+            if (hasLocationPermission && com.example.monitoring.MonitoringPreference.isEnabled(this)) {
+                com.example.data.engine.SafetyCheckTrigger.onPermissionGranted(applicationContext)
+                val serviceIntent = Intent(this, NetraForegroundService::class.java)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(serviceIntent)
+                } else {
+                    startService(serviceIntent)
+                }
             }
         }
 
@@ -126,7 +122,8 @@ open class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-
-        viewModel.securityEngine.scanDevice()
+        if (com.example.onboarding.OnboardingStore.isOnboardingComplete(this)) {
+            viewModel.securityEngine.scanDevice()
+        }
     }
 }

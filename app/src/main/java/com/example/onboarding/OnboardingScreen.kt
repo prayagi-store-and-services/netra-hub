@@ -1,7 +1,7 @@
 package com.example.onboarding
 
 import android.Manifest
-import android.app.Activity
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.telephony.SmsManager
@@ -9,12 +9,12 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -23,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.sos.SosLogic
@@ -40,17 +39,19 @@ fun OnboardingScreen(
 
     // Profile state
     var nameInput by remember { mutableStateOf(SosStore.name(context)) }
-    var dobInput by remember { mutableStateOf(SosStore.dob(context)) }
+    var ageInput by remember { mutableStateOf(SosStore.dob(context)) }
     var bloodInput by remember { mutableStateOf(SosStore.blood(context)) }
+    var profileError by remember { mutableStateOf<String?>(null) }
 
     // Contacts state
     var contactsList by remember { mutableStateOf(SosStore.contacts(context)) }
     var newContactInput by remember { mutableStateOf("") }
     var contactError by remember { mutableStateOf<String?>(null) }
 
-    // Test SMS state
-    var testSmsStatus by remember { mutableStateOf<String?>(null) }
-    var testSmsSent by remember { mutableStateOf(false) }
+    // Test SMS state per contact (contact number -> Boolean success)
+    var testSmsResults by remember { mutableStateOf(mapOf<String, Boolean>()) }
+    var showTestSmsConfirm by remember { mutableStateOf(false) }
+    var testSmsMessage by remember { mutableStateOf<String?>(null) }
 
     // Permissions state
     var smsGranted by remember {
@@ -80,7 +81,7 @@ fun OnboardingScreen(
         }
     }
 
-    val readinessState = remember(contactsList, smsGranted, locationGranted) {
+    val readinessState = remember(contactsList, smsGranted, locationGranted, notificationGranted, testSmsResults) {
         ReadinessEngine.evaluate(context)
     }
 
@@ -101,7 +102,6 @@ fun OnboardingScreen(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Stage Indicator Progress
             LinearProgressIndicator(
                 progress = { currentStage / 5f },
                 modifier = Modifier.fillMaxWidth().height(8.dp).clip(RoundedCornerShape(4.dp)),
@@ -111,7 +111,6 @@ fun OnboardingScreen(
 
             when (currentStage) {
                 1 -> {
-                    // Stage 1: Introduction and limitations
                     Card(
                         colors = CardDefaults.cardColors(containerColor = BentoCardBg),
                         border = androidx.compose.foundation.BorderStroke(1.dp, BentoBorder),
@@ -135,7 +134,6 @@ fun OnboardingScreen(
                     }
                 }
                 2 -> {
-                    // Stage 2: Permission explanation and requests
                     Card(
                         colors = CardDefaults.cardColors(containerColor = BentoCardBg),
                         border = androidx.compose.foundation.BorderStroke(1.dp, BentoBorder),
@@ -143,7 +141,7 @@ fun OnboardingScreen(
                     ) {
                         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Required Permissions", color = BentoTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text("To function correctly in emergencies, Netra requires permission for SMS, Location, and Notifications. Camera access is optional.", color = BentoTextSecondary, fontSize = 13.sp)
+                            Text("To function correctly in emergencies, Netra requires permission for SMS, Location, and Notifications.", color = BentoTextSecondary, fontSize = 13.sp)
 
                             PermissionRow("SMS Permission", "Required to dispatch emergency SMS to your saved contacts during an SOS event.", smsGranted)
                             PermissionRow("Location Permission", "Required to include precise GPS coordinates in your emergency text messages.", locationGranted)
@@ -172,7 +170,6 @@ fun OnboardingScreen(
                     }
                 }
                 3 -> {
-                    // Stage 3: Personal profile
                     Card(
                         colors = CardDefaults.cardColors(containerColor = BentoCardBg),
                         border = androidx.compose.foundation.BorderStroke(1.dp, BentoBorder),
@@ -184,16 +181,16 @@ fun OnboardingScreen(
 
                             OutlinedTextField(
                                 value = nameInput,
-                                onValueChange = { nameInput = it },
-                                label = { Text("Full Name") },
+                                onValueChange = { nameInput = it; profileError = null },
+                                label = { Text("Full Name (Required)") },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true
                             )
 
                             OutlinedTextField(
-                                value = dobInput,
-                                onValueChange = { dobInput = it },
-                                label = { Text("Date of Birth (YYYY-MM-DD)") },
+                                value = ageInput,
+                                onValueChange = { ageInput = it; profileError = null },
+                                label = { Text("Age (Integer, e.g. 25)") },
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true
                             )
@@ -205,11 +202,14 @@ fun OnboardingScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 singleLine = true
                             )
+
+                            if (profileError != null) {
+                                Text(profileError!!, color = BentoRed, fontSize = 12.sp)
+                            }
                         }
                     }
                 }
                 4 -> {
-                    // Stage 4: Emergency contact configuration (Min 3, Max 5)
                     Card(
                         colors = CardDefaults.cardColors(containerColor = BentoCardBg),
                         border = androidx.compose.foundation.BorderStroke(1.dp, BentoBorder),
@@ -273,6 +273,8 @@ fun OnboardingScreen(
                                         IconButton(onClick = {
                                             SosStore.removeContact(context, contactNum)
                                             contactsList = SosStore.contacts(context)
+                                            testSmsResults = testSmsResults - contactNum
+                                            OnboardingStore.setContactTestSmsVerified(context, contactNum, false)
                                         }) {
                                             Icon(Icons.Default.Delete, contentDescription = "Remove contact", tint = BentoRed)
                                         }
@@ -283,76 +285,110 @@ fun OnboardingScreen(
                     }
                 }
                 5 -> {
-                    // Stage 5: Protection readiness summary & Test SMS workflow
                     Card(
                         colors = CardDefaults.cardColors(containerColor = BentoCardBg),
                         border = androidx.compose.foundation.BorderStroke(1.dp, BentoBorder),
                         shape = RoundedCornerShape(16.dp)
                     ) {
                         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Protection Readiness Summary", color = BentoTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            
-                            val statusColor = if (readinessState.isReady) BentoGreenPrimary else BentoAmber
-                            Text("Status: ${readinessState.title}", color = statusColor, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            Text(readinessState.description, color = BentoTextSecondary, fontSize = 13.sp)
+                            Text("Test SMS Verification Gate", color = BentoTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                            Text("To ensure emergency readiness, you must successfully dispatch a test SMS to every saved emergency contact. Successful contacts will not be resent during retries.", color = BentoTextSecondary, fontSize = 13.sp)
 
-                            Divider(color = BentoBorder)
-
-                            Text("Test SMS Workflow", color = BentoTextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                            Text("Verify your SMS configuration before activating live protection. Test messages are clearly marked as tests and will not trigger an emergency response.", color = BentoTextSecondary, fontSize = 12.sp)
-
-                            if (testSmsStatus != null) {
+                            if (testSmsMessage != null) {
                                 Surface(
                                     color = BentoHeroCardBg,
                                     shape = RoundedCornerShape(8.dp),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Text(testSmsStatus!!, color = BentoTextPrimary, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
+                                    Text(testSmsMessage!!, color = BentoTextPrimary, fontSize = 12.sp, modifier = Modifier.padding(10.dp))
                                 }
                             }
 
+                            contactsList.forEach { contact ->
+                                val verified = testSmsResults[contact] == true || OnboardingStore.isTestSmsVerified(context)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().background(BentoHeroCardBg, RoundedCornerShape(8.dp)).padding(10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(contact, color = BentoTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                    Text(
+                                        if (verified) "Verified Success" else "Pending / Failed",
+                                        color = if (verified) BentoGreenPrimary else BentoAmber,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(4.dp))
                             Button(
-                                onClick = {
-                                    if (contactsList.isEmpty()) {
-                                        testSmsStatus = "Error: No contacts configured to test."
-                                        return@Button
-                                    }
-                                    if (!smsGranted) {
-                                        testSmsStatus = "Error: SMS permission not granted."
-                                        return@Button
-                                    }
-                                    try {
-                                        val smsManager = context.getSystemService(SmsManager::class.java)
-                                        val testBody = "TEST ONLY - Netra Human Safety: This is a test message. No emergency. Delivery unconfirmed."
-                                        var sentCount = 0
-                                        contactsList.forEach { num ->
-                                            try {
-                                                smsManager.sendTextMessage(num, null, testBody, null, null)
-                                                sentCount++
-                                            } catch (e: Exception) {
-                                                // ignore individual failures
-                                            }
-                                        }
-                                        testSmsSent = true
-                                        testSmsStatus = "Test SMS dispatched to $sentCount contact(s). Note: Cellular network delivery and recipient reading are NOT confirmed by Android."
-                                    } catch (e: Exception) {
-                                        testSmsStatus = "Failed to dispatch test SMS: ${e.localizedMessage}"
-                                    }
-                                },
+                                onClick = { showTestSmsConfirm = true },
                                 colors = ButtonDefaults.buttonColors(containerColor = BentoHeroCardBg, contentColor = BentoGreenPrimary),
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
-                                Icon(Icons.Default.Send, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Send Test SMS", fontWeight = FontWeight.Bold)
+                                Text("Send Test SMS to Pending Contacts", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
                 }
             }
 
-            // Navigation Buttons between stages
+            if (showTestSmsConfirm) {
+                AlertDialog(
+                    onDismissRequest = { showTestSmsConfirm = false },
+                    title = { Text("Confirm Test SMS Dispatch") },
+                    text = { Text("Are you sure you want to send test SMS messages to all pending emergency contacts? Carrier delivery is not guaranteed.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showTestSmsConfirm = false
+                            if (!smsGranted) {
+                                testSmsMessage = "Error: SMS permission not granted."
+                                return@TextButton
+                            }
+                            try {
+                                val smsManager = context.getSystemService(SmsManager::class.java)
+                                if (smsManager == null) {
+                                    testSmsMessage = "Error: Telephony SmsManager unavailable."
+                                    return@TextButton
+                                }
+                                val testBody = "TEST ONLY - Netra Human Safety: Test message. Delivery unconfirmed."
+                                val newResults = testSmsResults.toMutableMap()
+                                var sentCount = 0
+                                
+                                contactsList.forEach { num ->
+                                    if (newResults[num] != true && !OnboardingStore.isTestSmsVerified(context)) {
+                                        try {
+                                            smsManager.sendTextMessage(num, null, testBody, null, null)
+                                            newResults[num] = true
+                                            OnboardingStore.setContactTestSmsVerified(context, num, true)
+                                            sentCount++
+                                        } catch (e: Exception) {
+                                            newResults[num] = false
+                                            OnboardingStore.setContactTestSmsVerified(context, num, false)
+                                        }
+                                    }
+                                }
+                                testSmsResults = newResults
+                                testSmsMessage = "Dispatched test SMS to $sentCount pending contact(s). Result recorded."
+                            } catch (e: Exception) {
+                                testSmsMessage = "Failed to dispatch test SMS: ${e.localizedMessage}"
+                            }
+                        }) {
+                            Text("Confirm")
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showTestSmsConfirm = false }) {
+                            Text("Cancel")
+                        }
+                    }
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -369,19 +405,38 @@ fun OnboardingScreen(
 
                 Button(
                     onClick = {
-                        // Save profile on stage 3 transition
                         if (currentStage == 3) {
-                            SosStore.saveProfile(context, nameInput, dobInput, bloodInput)
+                            val trimmedName = nameInput.trim()
+                            val ageInt = ageInput.trim().toIntOrNull()
+                            if (trimmedName.isBlank()) {
+                                profileError = "Full name cannot be blank."
+                                return@Button
+                            }
+                            if (ageInt == null || ageInt !in 1..120) {
+                                profileError = "Please enter a valid age between 1 and 120."
+                                return@Button
+                            }
+                            try {
+                                SosStore.saveProfile(context, trimmedName, ageInput, bloodInput)
+                                profileError = null
+                            } catch (e: Exception) {
+                                profileError = "Secure storage error: ${e.localizedMessage}"
+                                return@Button
+                            }
                         }
                         if (currentStage < 5) {
-                            // Validate before moving from stage 4 (contacts)
                             if (currentStage == 4 && contactsList.size < 3) {
-                                Toast.makeText(context, "Minimum 3 contacts required to proceed.", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(context, "Minimum 3 emergency contacts required to proceed.", Toast.LENGTH_SHORT).show()
                                 return@Button
                             }
                             currentStage++
                         } else {
-                            // Final validation and completion
+                            val trimmedName = nameInput.trim()
+                            val ageInt = ageInput.trim().toIntOrNull()
+                            if (trimmedName.isBlank() || ageInt == null || ageInt !in 1..120) {
+                                Toast.makeText(context, "Profile is incomplete or invalid.", Toast.LENGTH_LONG).show()
+                                return@Button
+                            }
                             if (contactsList.size < 3) {
                                 Toast.makeText(context, "Minimum 3 emergency contacts required.", Toast.LENGTH_LONG).show()
                                 return@Button
@@ -390,9 +445,17 @@ fun OnboardingScreen(
                                 Toast.makeText(context, "SMS permission is required for emergency protection.", Toast.LENGTH_LONG).show()
                                 return@Button
                             }
-                            SosStore.saveProfile(context, nameInput, dobInput, bloodInput)
-                            OnboardingStore.setOnboardingComplete(context, true)
-                            onOnboardingCompleted()
+                            if (!OnboardingStore.isTestSmsVerified(context)) {
+                                Toast.makeText(context, "Test SMS must be successfully verified for all emergency contacts.", Toast.LENGTH_LONG).show()
+                                return@Button
+                            }
+                            try {
+                                SosStore.saveProfile(context, trimmedName, ageInput, bloodInput)
+                                OnboardingStore.setOnboardingComplete(context, true)
+                                onOnboardingCompleted()
+                            } catch (e: Exception) {
+                                Toast.makeText(context, "Secure storage failure: cannot complete onboarding.", Toast.LENGTH_LONG).show()
+                            }
                         }
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = BentoGreenPrimary, contentColor = BentoBackground),

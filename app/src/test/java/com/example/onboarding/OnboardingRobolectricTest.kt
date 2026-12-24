@@ -18,48 +18,86 @@ class OnboardingRobolectricTest {
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
         OnboardingStore.resetOnboarding(context)
-        val prefs = context.getSharedPreferences("netra_sos_prefs", Context.MODE_PRIVATE)
+        val prefs = context.getSharedPreferences("sos_prefs", Context.MODE_PRIVATE)
         prefs.edit().clear().commit()
+        val onboardingPrefs = context.getSharedPreferences("netra_onboarding_prefs", Context.MODE_PRIVATE)
+        onboardingPrefs.edit().clear().commit()
     }
 
     @Test
     fun testFreshInstallationOnboardingIncomplete() {
         assertFalse(OnboardingStore.isOnboardingComplete(context))
-        assertEquals(ProtectionReadinessState.NOT_CONFIGURED, ReadinessEngine.evaluate(context))
+        assertEquals(ProtectionReadinessState.PROFILE_INCOMPLETE, ReadinessEngine.evaluate(context))
     }
 
     @Test
-    fun testOnboardingRequiresAtLeastThreeContacts() {
-        OnboardingStore.setOnboardingComplete(context, true)
-        assertFalse(OnboardingStore.isOnboardingComplete(context))
+    fun testProfileValidation() {
+        SosStore.saveProfile(context, "", "25", "O+")
+        assertEquals(ProtectionReadinessState.PROFILE_INCOMPLETE, ReadinessEngine.evaluate(context))
 
-        SosStore.addContact(context, "+15550101")
-        SosStore.addContact(context, "+15550102")
-        assertFalse(OnboardingStore.isOnboardingComplete(context))
+        SosStore.saveProfile(context, "John Doe", "", "O+")
+        assertEquals(ProtectionReadinessState.PROFILE_INCOMPLETE, ReadinessEngine.evaluate(context))
 
-        SosStore.addContact(context, "+15550103")
-        assertTrue(OnboardingStore.isOnboardingComplete(context))
+        SosStore.saveProfile(context, "John Doe", "30", "O+")
+        assertEquals(ProtectionReadinessState.CONTACTS_INCOMPLETE, ReadinessEngine.evaluate(context))
     }
 
     @Test
-    fun testMaxContactsLimit() {
+    fun testContactMinimumAndMaximum() {
+        SosStore.saveProfile(context, "John Doe", "30", "")
         for (i in 1..6) {
             SosStore.addContact(context, "+1555010$i")
         }
         val contacts = SosStore.contacts(context)
-        assertTrue(contacts.size <= 5)
+        assertEquals(5, contacts.size)
     }
 
     @Test
-    fun testReadinessEngineStates() {
-        assertEquals(ProtectionReadinessState.NOT_CONFIGURED, ReadinessEngine.evaluate(context))
+    fun testDuplicateAndInvalidContacts() {
+        val added1 = SosStore.addContact(context, "123")
+        assertFalse(added1)
 
+        val added2 = SosStore.addContact(context, "+15550101")
+        assertTrue(added2)
+
+        val added3 = SosStore.addContact(context, "+15550101")
+        assertFalse(added3)
+    }
+
+    @Test
+    fun testTestSmsVerificationGate() {
+        SosStore.saveProfile(context, "John Doe", "30", "A+")
         SosStore.addContact(context, "+15550101")
         SosStore.addContact(context, "+15550102")
-        assertEquals(ProtectionReadinessState.CONTACTS_INCOMPLETE, ReadinessEngine.evaluate(context))
-
         SosStore.addContact(context, "+15550103")
+
+        assertEquals(ProtectionReadinessState.TEST_SMS_PENDING, ReadinessEngine.evaluate(context))
+
+        OnboardingStore.setContactTestSmsVerified(context, "+15550101", true)
+        OnboardingStore.setContactTestSmsVerified(context, "+15550102", true)
+        OnboardingStore.setContactTestSmsVerified(context, "+15550103", true)
+
         val readiness = ReadinessEngine.evaluate(context)
-        assertTrue(readiness == ProtectionReadinessState.SMS_PERMISSION_MISSING || readiness == ProtectionReadinessState.READY || readiness == ProtectionReadinessState.LOCATION_PERMISSION_LIMITED)
+        assertTrue(readiness == ProtectionReadinessState.SMS_PERMISSION_MISSING || readiness == ProtectionReadinessState.READY || readiness == ProtectionReadinessState.LOCATION_PERMISSION_LIMITED || readiness == ProtectionReadinessState.NOTIFICATIONS_DISABLED)
+    }
+
+    @Test
+    fun testOnboardingCompletionRequiresAllConditions() {
+        assertFalse(OnboardingStore.isOnboardingComplete(context))
+
+        SosStore.saveProfile(context, "Jane Doe", "28", "")
+        SosStore.addContact(context, "+15550101")
+        SosStore.addContact(context, "+15550102")
+        SosStore.addContact(context, "+15550103")
+        
+        OnboardingStore.setContactTestSmsVerified(context, "+15550101", true)
+        OnboardingStore.setContactTestSmsVerified(context, "+15550102", true)
+        OnboardingStore.setContactTestSmsVerified(context, "+15550103", true)
+
+        OnboardingStore.setOnboardingComplete(context, true)
+        assertTrue(OnboardingStore.isOnboardingComplete(context))
+
+        SosStore.removeContact(context, "+15550103")
+        assertFalse(OnboardingStore.isOnboardingComplete(context))
     }
 }
