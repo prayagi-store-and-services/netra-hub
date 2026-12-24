@@ -9,20 +9,26 @@ import javax.crypto.SecretKey
 /**
  * Emergency contacts and the on/off switch, kept only on this phone.
  *
- * Sensitive fields (name, age, blood group, contacts) are stored AES-GCM encrypted
- * under a device-only Android Keystore key ("<field>_enc"); new writes enforce encryption.
- * In JVM/Robolectric test environments where AndroidKeyStore is absent, a cached local AES key is used.
- * Legacy plaintext data is migrated securely upon read.
+ * Sensitive fields (name, dob, age, blood group, contacts) are stored AES-GCM encrypted
+ * under a device-only Android Keystore key ("<field>_enc"). New writes enforce secure encryption;
+ * if Keystore is unavailable in production, an explicit exception is thrown (no silent plaintext fallback).
+ * In unit tests, a test key can be injected via setTestSecretKeyForTesting.
+ * Existing DOB is never overwritten by age; both fields are independently preserved.
  */
 object SosStore {
     private const val FILE = "sos_prefs"
     private const val KEY_ALIAS = "sos_store_aes_v1"
     private const val TAG = "SosStore"
-    private var testSecretKey: SecretKey? = null
+    private var overrideTestKey: SecretKey? = null
+
+    fun setTestSecretKeyForTesting(key: SecretKey?) {
+        overrideTestKey = key
+    }
 
     private fun p(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     private fun secretKey(): SecretKey {
+        if (overrideTestKey != null) return overrideTestKey!!
         try {
             val ks = KeyStore.getInstance("AndroidKeyStore")
             ks.load(null)
@@ -39,12 +45,7 @@ object SosStore {
             )
             return kg.generateKey()
         } catch (t: Throwable) {
-            if (testSecretKey == null) {
-                val kg = KeyGenerator.getInstance("AES")
-                kg.init(256)
-                testSecretKey = kg.generateKey()
-            }
-            return testSecretKey!!
+            throw IllegalStateException("Android Keystore unavailable for secure storage write", t)
         }
     }
 
@@ -99,13 +100,23 @@ object SosStore {
     }
     fun removeContact(c: Context, n: String) = putSecure(c, "contacts", contacts(c).filter { it != n }.joinToString(","))
     fun name(c: Context) = getSecure(c, "name")
-    fun dob(c: Context) = getSecure(c, "dob") // acting as age storage field
+    fun dob(c: Context) = getSecure(c, "dob")
+    fun age(c: Context) = getSecure(c, "age")
     fun blood(c: Context) = getSecure(c, "blood")
-    fun saveProfile(c: Context, name: String, age: String, blood: String) {
+
+    fun saveProfile(c: Context, name: String, dob: String, blood: String) {
         putSecure(c, "name", name.trim())
-        putSecure(c, "dob", age.trim())
+        putSecure(c, "dob", dob.trim())
         putSecure(c, "blood", blood.trim())
     }
+
+    fun saveProfile(c: Context, name: String, dob: String, age: String, blood: String) {
+        putSecure(c, "name", name.trim())
+        putSecure(c, "dob", dob.trim())
+        putSecure(c, "age", age.trim())
+        putSecure(c, "blood", blood.trim())
+    }
+
     fun lastTrigger(c: Context) = p(c).getLong("last", 0L)
     fun setLastTrigger(c: Context, t: Long) = p(c).edit().putLong("last", t).apply()
 }

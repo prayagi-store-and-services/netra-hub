@@ -1,7 +1,9 @@
 package com.example.onboarding
 
 import android.content.Context
+import com.example.sos.SosLogic
 import com.example.sos.SosStore
+import java.util.Calendar
 
 object OnboardingStore {
     private const val PREFS_NAME = "netra_onboarding_prefs"
@@ -15,8 +17,11 @@ object OnboardingStore {
         val version = prefs.getInt(KEY_VERSION, 0)
         
         val name = SosStore.name(context)
-        val ageStr = SosStore.dob(context)
-        val age = ageStr.trim().toIntOrNull()
+        val ageStr = SosStore.age(context).ifBlank { SosStore.dob(context) }
+        val age = ageStr.trim().toIntOrNull() ?: run {
+            val cal = Calendar.getInstance()
+            SosLogic.ageYears(SosStore.dob(context), cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH))
+        }
         val contacts = SosStore.contacts(context)
         
         val hasValidName = name.isNotBlank()

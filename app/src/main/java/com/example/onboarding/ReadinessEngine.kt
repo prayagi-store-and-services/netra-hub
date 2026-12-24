@@ -4,7 +4,9 @@ import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
+import com.example.sos.SosLogic
 import com.example.sos.SosStore
+import java.util.Calendar
 
 enum class ProtectionReadinessState(val title: String, val description: String, val isReady: Boolean) {
     NOT_CONFIGURED("Not Configured", "Emergency profile and contacts have not been set up.", false),
@@ -21,8 +23,11 @@ enum class ProtectionReadinessState(val title: String, val description: String, 
 object ReadinessEngine {
     fun evaluate(context: Context): ProtectionReadinessState {
         val name = SosStore.name(context)
-        val ageStr = SosStore.dob(context)
-        val age = ageStr.trim().toIntOrNull()
+        val ageStr = SosStore.age(context).ifBlank { SosStore.dob(context) }
+        val age = ageStr.trim().toIntOrNull() ?: run {
+            val cal = Calendar.getInstance()
+            SosLogic.ageYears(SosStore.dob(context), cal.get(Calendar.YEAR), cal.get(Calendar.MONTH) + 1, cal.get(Calendar.DAY_OF_MONTH))
+        }
         val contacts = SosStore.contacts(context)
 
         if (name.isBlank() || age == null || age !in 1..120) {

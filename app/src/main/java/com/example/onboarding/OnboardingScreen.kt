@@ -1,7 +1,12 @@
 package com.example.onboarding
 
 import android.Manifest
+import android.app.Activity
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.telephony.SmsManager
@@ -29,6 +34,56 @@ import com.example.sos.SosLogic
 import com.example.sos.SosStore
 import com.example.ui.theme.*
 
+interface SmsSender {
+    fun sendTestSms(context: Context, contact: String, onResult: (Boolean) -> Unit)
+}
+
+class RealSmsSender : SmsSender {
+    override fun sendTestSms(context: Context, contact: String, onResult: (Boolean) -> Unit) {
+        val action = "com.example.NETRA_SMS_SENT_${System.currentTimeMillis()}_${contact.hashCode()}"
+        val intent = Intent(action).setPackage(context.packageName)
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_ONE_SHOT
+        }
+        val pendingIntent = PendingIntent.getBroadcast(context, 0, intent, flags)
+
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(c: Context?, i: Intent?) {
+                try {
+                    context.unregisterReceiver(this)
+                } catch (_: Exception) {}
+                val success = resultCode == Activity.RESULT_OK
+                onResult(success)
+            }
+        }
+
+        val filter = IntentFilter(action)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            context.registerReceiver(receiver, filter)
+        }
+
+        try {
+            val smsManager = context.getSystemService(SmsManager::class.java)
+            if (smsManager == null) {
+                try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+                onResult(false)
+                return
+            }
+            val testBody = "TEST ONLY - Netra Human Safety: Test message. Delivery unconfirmed."
+            smsManager.sendTextMessage(contact, null, testBody, pendingIntent, null)
+        } catch (e: Exception) {
+            try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
+            onResult(false)
+        }
+    }
+}
+
+var testSmsSenderOverride: SmsSender? = null
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
@@ -39,7 +94,7 @@ fun OnboardingScreen(
 
     // Profile state
     var nameInput by remember { mutableStateOf(SosStore.name(context)) }
-    var ageInput by remember { mutableStateOf(SosStore.dob(context)) }
+    var ageInput by remember { mutableStateOf(SosStore.age(context).ifBlank { SosStore.dob(context) }) }
     var bloodInput by remember { mutableStateOf(SosStore.blood(context)) }
     var profileError by remember { mutableStateOf<String?>(null) }
 
@@ -52,8 +107,9 @@ fun OnboardingScreen(
     var testSmsResults by remember { mutableStateOf(mapOf<String, Boolean>()) }
     var showTestSmsConfirm by remember { mutableStateOf(false) }
     var testSmsMessage by remember { mutableStateOf<String?>(null) }
+    var isSendingTestSms by remember { mutableStateOf(false) }
 
-    // Permissions state
+    // Permissions state (individually requested)
     var smsGranted by remember {
         mutableStateOf(context.checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED)
     }
@@ -71,13 +127,42 @@ fun OnboardingScreen(
         )
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestMultiplePermissions()
-    ) { results ->
-        smsGranted = results[Manifest.permission.SEND_SMS] ?: smsGranted
-        locationGranted = results[Manifest.permission.ACCESS_FINE_LOCATION] ?: locationGranted || results[Manifest.permission.ACCESS_COARSE_LOCATION] ?: locationGranted
+    val smsPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        smsGranted = granted
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        locationGranted = granted
+    }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            notificationGranted = results[Manifest.permission.POST_NOTIFICATIONS] ?: notificationGranted
+            notificationGranted = granted
+        }
+    }
+
+    // Refresh permission state on resume
+    DisposableEffect(Unit) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                smsGranted = context.checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
+                locationGranted = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                        context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    notificationGranted = context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+                }
+            }
+        }
+        val lifecycleOwner = context as? androidx.lifecycle.LifecycleOwner
+        lifecycleOwner?.lifecycle?.addObserver(observer)
+        onDispose {
+            lifecycleOwner?.lifecycle?.removeObserver(observer)
         }
     }
 
@@ -141,30 +226,27 @@ fun OnboardingScreen(
                     ) {
                         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Required Permissions", color = BentoTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text("To function correctly in emergencies, Netra requires permission for SMS, Location, and Notifications.", color = BentoTextSecondary, fontSize = 13.sp)
+                            Text("To function correctly in emergencies, Netra requires permission for SMS, Location, and Notifications. Please request each individually below.", color = BentoTextSecondary, fontSize = 13.sp)
 
-                            PermissionRow("SMS Permission", "Required to dispatch emergency SMS to your saved contacts during an SOS event.", smsGranted)
-                            PermissionRow("Location Permission", "Required to include precise GPS coordinates in your emergency text messages.", locationGranted)
-                            PermissionRow("Notification Permission", "Required to display ongoing monitoring and emergency warning alerts.", notificationGranted)
-
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Button(
-                                onClick = {
-                                    val perms = mutableListOf(
-                                        Manifest.permission.SEND_SMS,
-                                        Manifest.permission.ACCESS_FINE_LOCATION,
-                                        Manifest.permission.ACCESS_COARSE_LOCATION
-                                    )
-                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                        perms.add(Manifest.permission.POST_NOTIFICATIONS)
-                                    }
-                                    permissionLauncher.launch(perms.toTypedArray())
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = BentoGreenPrimary, contentColor = BentoBackground),
-                                modifier = Modifier.fillMaxWidth().height(48.dp),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Text("Grant Required Permissions", fontWeight = FontWeight.Bold)
+                            PermissionActionRow(
+                                title = "SMS Permission",
+                                description = "Required to dispatch emergency SMS during an SOS event.",
+                                isGranted = smsGranted,
+                                onRequest = { smsPermissionLauncher.launch(Manifest.permission.SEND_SMS) }
+                            )
+                            PermissionActionRow(
+                                title = "Location Permission",
+                                description = "Required to include precise GPS coordinates in your emergency text messages.",
+                                isGranted = locationGranted,
+                                onRequest = { locationPermissionLauncher.launch(Manifest.permission.ACCESS_FINE_LOCATION) }
+                            )
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                PermissionActionRow(
+                                    title = "Notification Permission",
+                                    description = "Required to display ongoing monitoring and emergency warning alerts.",
+                                    isGranted = notificationGranted,
+                                    onRequest = { notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                                )
                             }
                         }
                     }
@@ -292,7 +374,7 @@ fun OnboardingScreen(
                     ) {
                         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Test SMS Verification Gate", color = BentoTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text("To ensure emergency readiness, you must successfully dispatch a test SMS to every saved emergency contact. Successful contacts will not be resent during retries.", color = BentoTextSecondary, fontSize = 13.sp)
+                            Text("To ensure emergency readiness, you must successfully dispatch a test SMS (resulting in Android RESULT_OK) to every saved emergency contact. Successful contacts will never be resent during retries.", color = BentoTextSecondary, fontSize = 13.sp)
 
                             if (testSmsMessage != null) {
                                 Surface(
@@ -313,7 +395,7 @@ fun OnboardingScreen(
                                 ) {
                                     Text(contact, color = BentoTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                     Text(
-                                        if (verified) "Verified Success" else "Pending / Failed",
+                                        if (verified) "RESULT_OK (Verified)" else "Pending / Failed",
                                         color = if (verified) BentoGreenPrimary else BentoAmber,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.Bold
@@ -324,13 +406,14 @@ fun OnboardingScreen(
                             Spacer(modifier = Modifier.height(4.dp))
                             Button(
                                 onClick = { showTestSmsConfirm = true },
+                                enabled = !isSendingTestSms,
                                 colors = ButtonDefaults.buttonColors(containerColor = BentoHeroCardBg, contentColor = BentoGreenPrimary),
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Send Test SMS to Pending Contacts", fontWeight = FontWeight.Bold)
+                                Text(if (isSendingTestSms) "Sending Test SMS..." else "Send Test SMS to Pending Contacts", fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -341,7 +424,7 @@ fun OnboardingScreen(
                 AlertDialog(
                     onDismissRequest = { showTestSmsConfirm = false },
                     title = { Text("Confirm Test SMS Dispatch") },
-                    text = { Text("Are you sure you want to send test SMS messages to all pending emergency contacts? Carrier delivery is not guaranteed.") },
+                    text = { Text("Are you sure you want to send test SMS messages to all pending emergency contacts? Only contacts with confirmed Android RESULT_OK will be marked successful.") },
                     confirmButton = {
                         TextButton(onClick = {
                             showTestSmsConfirm = false
@@ -349,33 +432,43 @@ fun OnboardingScreen(
                                 testSmsMessage = "Error: SMS permission not granted."
                                 return@TextButton
                             }
-                            try {
-                                val smsManager = context.getSystemService(SmsManager::class.java)
-                                if (smsManager == null) {
-                                    testSmsMessage = "Error: Telephony SmsManager unavailable."
-                                    return@TextButton
-                                }
-                                val testBody = "TEST ONLY - Netra Human Safety: Test message. Delivery unconfirmed."
-                                val newResults = testSmsResults.toMutableMap()
-                                var sentCount = 0
-                                
-                                contactsList.forEach { num ->
-                                    if (newResults[num] != true && !OnboardingStore.isTestSmsVerified(context)) {
-                                        try {
-                                            smsManager.sendTextMessage(num, null, testBody, null, null)
+                            isSendingTestSms = true
+                            testSmsMessage = "Dispatching test SMS to pending contacts..."
+
+                            val sender: SmsSender = testSmsSenderOverride ?: RealSmsSender()
+                            val pendingContacts = contactsList.filter { num ->
+                                testSmsResults[num] != true && !OnboardingStore.isTestSmsVerified(context)
+                            }
+
+                            if (pendingContacts.isEmpty()) {
+                                isSendingTestSms = false
+                                testSmsMessage = "All contacts are already verified successfully."
+                                return@TextButton
+                            }
+
+                            var completedCount = 0
+                            var successCount = 0
+                            val newResults = testSmsResults.toMutableMap()
+
+                            pendingContacts.forEach { num ->
+                                sender.sendTestSms(context, num) { success ->
+                                    synchronized(newResults) {
+                                        completedCount++
+                                        if (success) {
                                             newResults[num] = true
                                             OnboardingStore.setContactTestSmsVerified(context, num, true)
-                                            sentCount++
-                                        } catch (e: Exception) {
+                                            successCount++
+                                        } else {
                                             newResults[num] = false
                                             OnboardingStore.setContactTestSmsVerified(context, num, false)
                                         }
+                                        if (completedCount == pendingContacts.size) {
+                                            testSmsResults = newResults
+                                            isSendingTestSms = false
+                                            testSmsMessage = "Test SMS finished. Confirmed RESULT_OK for $successCount of ${pendingContacts.size} contact(s)."
+                                        }
                                     }
                                 }
-                                testSmsResults = newResults
-                                testSmsMessage = "Dispatched test SMS to $sentCount pending contact(s). Result recorded."
-                            } catch (e: Exception) {
-                                testSmsMessage = "Failed to dispatch test SMS: ${e.localizedMessage}"
                             }
                         }) {
                             Text("Confirm")
@@ -417,7 +510,7 @@ fun OnboardingScreen(
                                 return@Button
                             }
                             try {
-                                SosStore.saveProfile(context, trimmedName, ageInput, bloodInput)
+                                SosStore.saveProfile(context, trimmedName, SosStore.dob(context), ageInput, bloodInput)
                                 profileError = null
                             } catch (e: Exception) {
                                 profileError = "Secure storage error: ${e.localizedMessage}"
@@ -446,11 +539,11 @@ fun OnboardingScreen(
                                 return@Button
                             }
                             if (!OnboardingStore.isTestSmsVerified(context)) {
-                                Toast.makeText(context, "Test SMS must be successfully verified for all emergency contacts.", Toast.LENGTH_LONG).show()
+                                Toast.makeText(context, "Test SMS must be successfully verified (RESULT_OK) for all emergency contacts.", Toast.LENGTH_LONG).show()
                                 return@Button
                             }
                             try {
-                                SosStore.saveProfile(context, trimmedName, ageInput, bloodInput)
+                                SosStore.saveProfile(context, trimmedName, SosStore.dob(context), ageInput, bloodInput)
                                 OnboardingStore.setOnboardingComplete(context, true)
                                 onOnboardingCompleted()
                             } catch (e: Exception) {
@@ -478,7 +571,7 @@ fun BulletPoint(text: String) {
 }
 
 @Composable
-fun PermissionRow(title: String, description: String, isGranted: Boolean) {
+fun PermissionActionRow(title: String, description: String, isGranted: Boolean, onRequest: () -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth().background(BentoHeroCardBg, RoundedCornerShape(8.dp)).padding(10.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -489,11 +582,17 @@ fun PermissionRow(title: String, description: String, isGranted: Boolean) {
             Text(description, color = BentoTextMuted, fontSize = 11.sp)
         }
         Spacer(modifier = Modifier.width(8.dp))
-        Text(
-            if (isGranted) "Granted" else "Needed",
-            color = if (isGranted) BentoGreenPrimary else BentoAmber,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold
-        )
+        if (isGranted) {
+            Text("Granted", color = BentoGreenPrimary, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+        } else {
+            Button(
+                onClick = onRequest,
+                colors = ButtonDefaults.buttonColors(containerColor = BentoGreenPrimary, contentColor = BentoBackground),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text("Grant", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
     }
 }
