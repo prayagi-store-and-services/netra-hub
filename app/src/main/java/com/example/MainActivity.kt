@@ -51,43 +51,49 @@ open class MainActivity : ComponentActivity() {
         }
         com.example.festival.JayMataDi.greetIfDue(this)
         
-        val cleanupContext = applicationContext
-        Thread {
-            try {
-                com.example.update.AutomaticUpdateNotice.start(cleanupContext)
-                com.example.update.AutomaticUpdateNotice.check(cleanupContext)
-            }
-            catch (_: Exception) { }
-        }.start()
-        
-        com.example.stats.CrashReporter.install(this)
-        val usageCtx = applicationContext
-        Thread { com.example.stats.UsagePing.pingIfDue(usageCtx) }.start()
-        com.example.data.engine.QuakeWatchWorker.schedule(applicationContext)
-        com.example.data.engine.SachetWatchWorker.schedule(applicationContext)
+        val startupDecision = com.example.onboarding.OnboardingStore.evaluateStartupDecision(this)
+
+        // Intentionally runs before onboarding: local-only uncaught crash file capture (no network, no PII).
+        if (startupDecision.allowCrashReporter) {
+            com.example.stats.CrashReporter.install(this)
+        }
+
+        // Intentionally runs before onboarding: metadata-only update check (throttled 6h, no location/PII).
+        if (startupDecision.allowUpdateNotice) {
+            val cleanupContext = applicationContext
+            Thread {
+                try {
+                    com.example.update.AutomaticUpdateNotice.start(cleanupContext)
+                    com.example.update.AutomaticUpdateNotice.check(cleanupContext)
+                } catch (_: Exception) { }
+            }.start()
+        }
+
+        // Deferred until onboarding gate is passed so no telemetry ping fires during initial setup.
+        if (startupDecision.allowUsagePing) {
+            val usageCtx = applicationContext
+            Thread { com.example.stats.UsagePing.pingIfDue(usageCtx) }.start()
+        }
+
+        // Location-dependent alert workers are scheduled only after the gate passes and location/area is ready.
+        if (startupDecision.allowLocationWorkers) {
+            com.example.data.engine.QuakeWatchWorker.schedule(applicationContext)
+            com.example.data.engine.SachetWatchWorker.schedule(applicationContext)
+        }
+
         enableEdgeToEdge()
         com.example.util.LoggingManager.init(applicationContext)
 
         com.example.monitoring.KeepScreenOnPreference.apply(this)
 
-        // Only start monitoring services and safety check triggers if onboarding is fully complete
-        val onboardingComplete = com.example.onboarding.OnboardingStore.isOnboardingComplete(this)
-        if (onboardingComplete) {
-            val hasLocationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                checkSelfPermission(android.Manifest.permission.ACCESS_FINE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED ||
-                checkSelfPermission(android.Manifest.permission.ACCESS_COARSE_LOCATION) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        // Safety monitoring foreground service and immediate safety-check trigger require completed onboarding.
+        if (startupDecision.allowMonitoringService) {
+            com.example.data.engine.SafetyCheckTrigger.onPermissionGranted(applicationContext)
+            val serviceIntent = Intent(this, NetraForegroundService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(serviceIntent)
             } else {
-                true
-            }
-
-            if (hasLocationPermission && com.example.monitoring.MonitoringPreference.isEnabled(this)) {
-                com.example.data.engine.SafetyCheckTrigger.onPermissionGranted(applicationContext)
-                val serviceIntent = Intent(this, NetraForegroundService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(serviceIntent)
-                } else {
-                    startService(serviceIntent)
-                }
+                startService(serviceIntent)
             }
         }
 
@@ -100,10 +106,8 @@ open class MainActivity : ComponentActivity() {
                 ) {
                     // Owner rule (Q136 = 1): the gate follows permission state, not "first launch".
                     // Fresh install -> setup. Existing install with all permissions -> straight in.
-                    val gateNeeded = remember { com.example.onboarding.OnboardingStore.shouldShowOnboarding(this@MainActivity) }
-                    var showOnboarding by remember { mutableStateOf(gateNeeded) }
-                    val remindNeeded = remember { com.example.onboarding.OnboardingStore.shouldRemindInApp(this@MainActivity) }
-                    var showReminder by remember { mutableStateOf(remindNeeded) }
+                    var showOnboarding by remember { mutableStateOf(startupDecision.showOnboarding) }
+                    var showReminder by remember { mutableStateOf(startupDecision.showReminder) }
 
                     if (showOnboarding) {
                         com.example.onboarding.OnboardingScreen(

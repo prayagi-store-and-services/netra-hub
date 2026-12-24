@@ -1,15 +1,8 @@
 package com.example.onboarding
 
 import android.Manifest
-import android.app.Activity
-import android.app.PendingIntent
-import android.content.BroadcastReceiver
-import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
-import android.telephony.SmsManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -34,56 +27,6 @@ import com.example.sos.SosLogic
 import com.example.sos.SosStore
 import com.example.ui.theme.*
 
-interface SmsSender {
-    fun sendTestSms(context: Context, contact: String, onResult: (Boolean) -> Unit)
-}
-
-class RealSmsSender : SmsSender {
-    override fun sendTestSms(context: Context, contact: String, onResult: (Boolean) -> Unit) {
-        val action = "com.example.NETRA_SMS_SENT_${System.currentTimeMillis()}_${contact.hashCode()}"
-        val intent = Intent(action).setPackage(context.packageName)
-        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
-        } else {
-            PendingIntent.FLAG_ONE_SHOT
-        }
-        val pendingIntent = PendingIntent.getBroadcast(context, 0, intent, flags)
-
-        val receiver = object : BroadcastReceiver() {
-            override fun onReceive(c: Context?, i: Intent?) {
-                try {
-                    context.unregisterReceiver(this)
-                } catch (_: Exception) {}
-                val success = resultCode == Activity.RESULT_OK
-                onResult(success)
-            }
-        }
-
-        val filter = IntentFilter(action)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            context.registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
-        } else {
-            context.registerReceiver(receiver, filter)
-        }
-
-        try {
-            val smsManager = context.getSystemService(SmsManager::class.java)
-            if (smsManager == null) {
-                try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
-                onResult(false)
-                return
-            }
-            val testBody = "TEST ONLY - Netra Human Safety: Test message. Delivery unconfirmed."
-            smsManager.sendTextMessage(contact, null, testBody, pendingIntent, null)
-        } catch (e: Exception) {
-            try { context.unregisterReceiver(receiver) } catch (_: Exception) {}
-            onResult(false)
-        }
-    }
-}
-
-var testSmsSenderOverride: SmsSender? = null
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
@@ -92,9 +35,11 @@ fun OnboardingScreen(
     val context = LocalContext.current
     var currentStage by remember { mutableStateOf(1) } // 1 to 5
 
-    // Profile state
+    // Profile state: never place a raw yyyy-MM-dd DOB string into the integer age field.
     var nameInput by remember { mutableStateOf(SosStore.name(context)) }
-    var ageInput by remember { mutableStateOf(SosStore.age(context).ifBlank { SosStore.dob(context) }) }
+    var ageInput by remember {
+        mutableStateOf(OnboardingStore.resolveProfileAge(context)?.toString() ?: "")
+    }
     var bloodInput by remember { mutableStateOf(SosStore.blood(context)) }
     var profileError by remember { mutableStateOf<String?>(null) }
 
@@ -103,21 +48,22 @@ fun OnboardingScreen(
     var newContactInput by remember { mutableStateOf("") }
     var contactError by remember { mutableStateOf<String?>(null) }
 
-    // Test SMS state per contact (contact number -> Boolean success)
-    var testSmsResults by remember { mutableStateOf(mapOf<String, Boolean>()) }
+    // Per-contact test SMS status restored directly from durable storage.
+    var testSmsStatuses by remember {
+        mutableStateOf(OnboardingStore.loadTestSmsStatuses(context, contactsList))
+    }
     var showTestSmsConfirm by remember { mutableStateOf(false) }
     var testSmsMessage by remember { mutableStateOf<String?>(null) }
-    var isSendingTestSms by remember { mutableStateOf(false) }
+    var isSendingTestSms by remember {
+        mutableStateOf(TestSmsCoordinator.inFlightContacts().any { it in contactsList })
+    }
 
-    // Permissions state (individually requested)
+    // Permissions state (individually requested; CAMERA is intentionally never requested here).
     var smsGranted by remember {
         mutableStateOf(context.checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED)
     }
     var locationGranted by remember {
-        mutableStateOf(
-            context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-            context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-        )
+        mutableStateOf(OnboardingStore.hasLocationPermission(context))
     }
     var notificationGranted by remember {
         mutableStateOf(
@@ -136,7 +82,7 @@ fun OnboardingScreen(
     val locationPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        locationGranted = granted
+        locationGranted = granted || OnboardingStore.hasLocationPermission(context)
     }
 
     val notificationPermissionLauncher = rememberLauncherForActivityResult(
@@ -147,16 +93,17 @@ fun OnboardingScreen(
         }
     }
 
-    // Refresh permission state on resume
-    DisposableEffect(Unit) {
+    // Refresh permission and persisted SMS state on resume (e.g. returning from Settings).
+    DisposableEffect(context) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
                 smsGranted = context.checkSelfPermission(Manifest.permission.SEND_SMS) == PackageManager.PERMISSION_GRANTED
-                locationGranted = context.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
-                        context.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                locationGranted = OnboardingStore.hasLocationPermission(context)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     notificationGranted = context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
                 }
+                testSmsStatuses = OnboardingStore.loadTestSmsStatuses(context, contactsList)
+                isSendingTestSms = TestSmsCoordinator.inFlightContacts().any { it in contactsList }
             }
         }
         val lifecycleOwner = context as? androidx.lifecycle.LifecycleOwner
@@ -164,10 +111,6 @@ fun OnboardingScreen(
         onDispose {
             lifecycleOwner?.lifecycle?.removeObserver(observer)
         }
-    }
-
-    val readinessState = remember(contactsList, smsGranted, locationGranted, notificationGranted, testSmsResults) {
-        ReadinessEngine.evaluate(context)
     }
 
     Scaffold(
@@ -259,7 +202,7 @@ fun OnboardingScreen(
                     ) {
                         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Personal Profile", color = BentoTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text("Your profile info is included in emergency SMS messages so responders know who you are.", color = BentoTextSecondary, fontSize = 13.sp)
+                            Text("Your profile info is included in emergency SMS messages so responders know who you are. Any existing Date of Birth is preserved separately.", color = BentoTextSecondary, fontSize = 13.sp)
 
                             OutlinedTextField(
                                 value = nameInput,
@@ -319,12 +262,17 @@ fun OnboardingScreen(
                                         } else if (contactsList.contains(cleaned)) {
                                             contactError = "Contact already added"
                                         } else {
-                                            if (SosStore.addContact(context, cleaned)) {
-                                                contactsList = SosStore.contacts(context)
-                                                newContactInput = ""
-                                                contactError = null
-                                            } else {
-                                                contactError = "Could not add contact"
+                                            try {
+                                                if (SosStore.addContact(context, cleaned)) {
+                                                    contactsList = SosStore.contacts(context)
+                                                    testSmsStatuses = OnboardingStore.loadTestSmsStatuses(context, contactsList)
+                                                    newContactInput = ""
+                                                    contactError = null
+                                                } else {
+                                                    contactError = "Could not add contact"
+                                                }
+                                            } catch (e: Exception) {
+                                                contactError = "Secure storage error: ${e.localizedMessage ?: "Keystore unavailable"}"
                                             }
                                         }
                                     },
@@ -353,10 +301,14 @@ fun OnboardingScreen(
                                     ) {
                                         Text(contactNum, color = BentoTextPrimary, fontSize = 14.sp)
                                         IconButton(onClick = {
-                                            SosStore.removeContact(context, contactNum)
-                                            contactsList = SosStore.contacts(context)
-                                            testSmsResults = testSmsResults - contactNum
-                                            OnboardingStore.setContactTestSmsVerified(context, contactNum, false)
+                                            try {
+                                                SosStore.removeContact(context, contactNum)
+                                                contactsList = SosStore.contacts(context)
+                                                OnboardingStore.clearContactTestSmsStatus(context, contactNum)
+                                                testSmsStatuses = OnboardingStore.loadTestSmsStatuses(context, contactsList)
+                                            } catch (e: Exception) {
+                                                contactError = "Secure storage error: ${e.localizedMessage ?: "Keystore unavailable"}"
+                                            }
                                         }) {
                                             Icon(Icons.Default.Delete, contentDescription = "Remove contact", tint = BentoRed)
                                         }
@@ -374,7 +326,7 @@ fun OnboardingScreen(
                     ) {
                         Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text("Test SMS Verification Gate", color = BentoTextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text("To ensure emergency readiness, you must successfully dispatch a test SMS (resulting in Android RESULT_OK) to every saved emergency contact. Successful contacts will never be resent during retries.", color = BentoTextSecondary, fontSize = 13.sp)
+                            Text("Each contact must return Android RESULT_OK (submitted to carrier). This does NOT confirm recipient delivery. Contacts already sent successfully are never resent on retry.", color = BentoTextSecondary, fontSize = 13.sp)
 
                             if (testSmsMessage != null) {
                                 Surface(
@@ -387,7 +339,7 @@ fun OnboardingScreen(
                             }
 
                             contactsList.forEach { contact ->
-                                val verified = testSmsResults[contact] == true || OnboardingStore.isTestSmsVerified(context)
+                                val status = testSmsStatuses[contact] ?: OnboardingStore.getContactTestSmsStatus(context, contact)
                                 Row(
                                     modifier = Modifier.fillMaxWidth().background(BentoHeroCardBg, RoundedCornerShape(8.dp)).padding(10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -395,25 +347,33 @@ fun OnboardingScreen(
                                 ) {
                                     Text(contact, color = BentoTextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                                     Text(
-                                        if (verified) "RESULT_OK (Verified)" else "Pending / Failed",
-                                        color = if (verified) BentoGreenPrimary else BentoAmber,
-                                        fontSize = 12.sp,
+                                        status.label,
+                                        color = if (status.isSuccess) BentoGreenPrimary else BentoAmber,
+                                        fontSize = 11.sp,
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
                             }
 
+                            val pendingCount = TestSmsCoordinator.pendingContactsToSend(context, contactsList).size
                             Spacer(modifier = Modifier.height(4.dp))
                             Button(
                                 onClick = { showTestSmsConfirm = true },
-                                enabled = !isSendingTestSms,
+                                enabled = !isSendingTestSms && pendingCount > 0,
                                 colors = ButtonDefaults.buttonColors(containerColor = BentoHeroCardBg, contentColor = BentoGreenPrimary),
                                 modifier = Modifier.fillMaxWidth().height(48.dp),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text(if (isSendingTestSms) "Sending Test SMS..." else "Send Test SMS to Pending Contacts", fontWeight = FontWeight.Bold)
+                                Text(
+                                    when {
+                                        isSendingTestSms -> "Sending Test SMS…"
+                                        pendingCount == 0 && contactsList.isNotEmpty() -> "All Contacts Submitted (RESULT_OK)"
+                                        else -> "Send Test SMS to $pendingCount Pending Contact(s)"
+                                    },
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -424,7 +384,7 @@ fun OnboardingScreen(
                 AlertDialog(
                     onDismissRequest = { showTestSmsConfirm = false },
                     title = { Text("Confirm Test SMS Dispatch") },
-                    text = { Text("Are you sure you want to send test SMS messages to all pending emergency contacts? Only contacts with confirmed Android RESULT_OK will be marked successful.") },
+                    text = { Text("Send a test SMS to each pending/failed emergency contact? Only contacts returning Android RESULT_OK are marked sent; recipient delivery is not confirmed. Already-sent contacts will be skipped.") },
                     confirmButton = {
                         TextButton(onClick = {
                             showTestSmsConfirm = false
@@ -433,42 +393,26 @@ fun OnboardingScreen(
                                 return@TextButton
                             }
                             isSendingTestSms = true
-                            testSmsMessage = "Dispatching test SMS to pending contacts..."
+                            testSmsMessage = "Submitting test SMS to pending contact(s)…"
 
-                            val sender: SmsSender = testSmsSenderOverride ?: RealSmsSender()
-                            val pendingContacts = contactsList.filter { num ->
-                                testSmsResults[num] != true && !OnboardingStore.isTestSmsVerified(context)
-                            }
-
-                            if (pendingContacts.isEmpty()) {
-                                isSendingTestSms = false
-                                testSmsMessage = "All contacts are already verified successfully."
-                                return@TextButton
-                            }
-
-                            var completedCount = 0
-                            var successCount = 0
-                            val newResults = testSmsResults.toMutableMap()
-
-                            pendingContacts.forEach { num ->
-                                sender.sendTestSms(context, num) { success ->
-                                    synchronized(newResults) {
-                                        completedCount++
-                                        if (success) {
-                                            newResults[num] = true
-                                            OnboardingStore.setContactTestSmsVerified(context, num, true)
-                                            successCount++
-                                        } else {
-                                            newResults[num] = false
-                                            OnboardingStore.setContactTestSmsVerified(context, num, false)
-                                        }
-                                        if (completedCount == pendingContacts.size) {
-                                            testSmsResults = newResults
-                                            isSendingTestSms = false
-                                            testSmsMessage = "Test SMS finished. Confirmed RESULT_OK for $successCount of ${pendingContacts.size} contact(s)."
-                                        }
+                            val started = TestSmsCoordinator.sendPending(
+                                context = context,
+                                contacts = contactsList,
+                                onContactUpdate = { contact, status ->
+                                    testSmsStatuses = testSmsStatuses + (contact to status)
+                                },
+                                onBatchComplete = { submittedCount, attemptedCount ->
+                                    isSendingTestSms = false
+                                    testSmsStatuses = OnboardingStore.loadTestSmsStatuses(context, contactsList)
+                                    testSmsMessage = if (attemptedCount == 0) {
+                                        "No pending contacts needed a test SMS."
+                                    } else {
+                                        "Submitted to carrier (delivery unconfirmed) for $submittedCount of $attemptedCount pending contact(s)."
                                     }
                                 }
+                            )
+                            if (started == 0) {
+                                isSendingTestSms = false
                             }
                         }) {
                             Text("Confirm")
@@ -510,10 +454,10 @@ fun OnboardingScreen(
                                 return@Button
                             }
                             try {
-                                SosStore.saveProfile(context, trimmedName, SosStore.dob(context), ageInput, bloodInput)
+                                SosStore.saveProfileWithAge(context, trimmedName, ageInput.trim(), bloodInput.trim())
                                 profileError = null
                             } catch (e: Exception) {
-                                profileError = "Secure storage error: ${e.localizedMessage}"
+                                profileError = "Secure storage error: ${e.localizedMessage ?: "Keystore unavailable"}"
                                 return@Button
                             }
                         }
@@ -521,6 +465,9 @@ fun OnboardingScreen(
                             if (currentStage == 4 && contactsList.size < 3) {
                                 Toast.makeText(context, "Minimum 3 emergency contacts required to proceed.", Toast.LENGTH_SHORT).show()
                                 return@Button
+                            }
+                            if (currentStage == 4) {
+                                testSmsStatuses = OnboardingStore.loadTestSmsStatuses(context, contactsList)
                             }
                             currentStage++
                         } else {
@@ -539,11 +486,11 @@ fun OnboardingScreen(
                                 return@Button
                             }
                             if (!OnboardingStore.isTestSmsVerified(context)) {
-                                Toast.makeText(context, "Test SMS must be successfully verified (RESULT_OK) for all emergency contacts.", Toast.LENGTH_LONG).show()
+                                Toast.makeText(context, "Each contact must return Android RESULT_OK on test SMS before finishing.", Toast.LENGTH_LONG).show()
                                 return@Button
                             }
                             try {
-                                SosStore.saveProfile(context, trimmedName, SosStore.dob(context), ageInput, bloodInput)
+                                SosStore.saveProfileWithAge(context, trimmedName, ageInput.trim(), bloodInput.trim())
                                 OnboardingStore.setOnboardingComplete(context, true)
                                 onOnboardingCompleted()
                             } catch (e: Exception) {

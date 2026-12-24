@@ -109,7 +109,8 @@ class SosService : Service(), SensorEventListener {
         scope.launch {
             val info = OfficialLocationContextManager(this@SosService).refreshLocation()
             val cal = java.util.Calendar.getInstance()
-            val age = SosLogic.ageYears(SosStore.dob(this@SosService), cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH))
+            val age = SosStore.age(this@SosService).trim().toIntOrNull()?.takeIf { it in 1..120 }
+                ?: SosLogic.ageYears(SosStore.dob(this@SosService), cal.get(java.util.Calendar.YEAR), cal.get(java.util.Calendar.MONTH) + 1, cal.get(java.util.Calendar.DAY_OF_MONTH))
             val batt = registerReceiver(null, android.content.IntentFilter(Intent.ACTION_BATTERY_CHANGED))
             val lvl = batt?.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1) ?: -1
             val scl = batt?.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, -1) ?: -1

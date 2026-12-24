@@ -2,6 +2,7 @@ package com.example.sos
 
 import android.content.Context
 import android.util.Log
+import androidx.annotation.VisibleForTesting
 import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -11,16 +12,26 @@ import javax.crypto.SecretKey
  *
  * Sensitive fields (name, dob, age, blood group, contacts) are stored AES-GCM encrypted
  * under a device-only Android Keystore key ("<field>_enc"). New writes enforce secure encryption;
- * if Keystore is unavailable in production, an explicit exception is thrown (no silent plaintext fallback).
- * In unit tests, a test key can be injected via setTestSecretKeyForTesting.
- * Existing DOB is never overwritten by age; both fields are independently preserved.
+ * if Android Keystore is unavailable in production, an explicit [IllegalStateException] is thrown
+ * (no silent plaintext or in-memory key fallback).
+ *
+ * Existing DOB values are never overwritten when saving an independent age field via [saveProfileWithAge].
+ * Legacy plaintext values are migrated to encrypted storage only after the sealed entry is
+ * durably committed.
  */
 object SosStore {
     private const val FILE = "sos_prefs"
     private const val KEY_ALIAS = "sos_store_aes_v1"
     private const val TAG = "SosStore"
+
+    @Volatile
     private var overrideTestKey: SecretKey? = null
 
+    /**
+     * Test-only hook for JVM/Robolectric unit tests where the AndroidKeyStore provider is absent.
+     * Production code must never call this; always reset to `null` in test teardown.
+     */
+    @VisibleForTesting
     fun setTestSecretKeyForTesting(key: SecretKey?) {
         overrideTestKey = key
     }
@@ -28,7 +39,7 @@ object SosStore {
     private fun p(c: Context) = c.getSharedPreferences(FILE, Context.MODE_PRIVATE)
 
     private fun secretKey(): SecretKey {
-        if (overrideTestKey != null) return overrideTestKey!!
+        overrideTestKey?.let { return it }
         try {
             val ks = KeyStore.getInstance("AndroidKeyStore")
             ks.load(null)
@@ -55,23 +66,24 @@ object SosStore {
             return try {
                 SosCrypto.open(secretKey(), sealed)
             } catch (e: Exception) {
-                Log.e(TAG, "sealed $key unreadable (key lost or value tampered)", e)
+                // Never delete the sealed value: the key may be temporarily unavailable.
+                Log.e(TAG, "sealed $key unreadable (key lost, unavailable, or value tampered)", e)
                 ""
             }
         }
         val legacy = prefs.getString(key, null) ?: return ""
         // One-time migration of a plaintext value written by an older version.
+        // Remove the legacy plaintext entry ONLY after the encrypted entry is durably committed.
         return try {
             val sealed = SosCrypto.seal(secretKey(), legacy)
-            val editor = prefs.edit().putString(key + "_enc", sealed)
-            if (editor.commit()) {
+            if (prefs.edit().putString(key + "_enc", sealed).commit()) {
                 prefs.edit().remove(key).commit()
                 legacy
             } else {
                 legacy
             }
         } catch (e: Exception) {
-            Log.w(TAG, "keystore unavailable during migration of $key", e)
+            Log.w(TAG, "keystore unavailable during migration of $key; preserving legacy value", e)
             legacy
         }
     }
@@ -79,11 +91,13 @@ object SosStore {
     private fun putSecure(c: Context, key: String, v: String) {
         val sealed = SosCrypto.seal(secretKey(), v)
         val prefs = p(c)
-        val success = prefs.edit().putString(key + "_enc", sealed).commit()
-        if (!success) {
+        val committed = prefs.edit().putString(key + "_enc", sealed).commit()
+        if (!committed) {
             throw IllegalStateException("Secure storage commit failed for $key")
         }
-        prefs.edit().remove(key).apply()
+        if (prefs.contains(key)) {
+            prefs.edit().remove(key).commit()
+        }
     }
 
     fun enabled(c: Context) = p(c).getBoolean("enabled", false)
@@ -104,15 +118,27 @@ object SosStore {
     fun age(c: Context) = getSecure(c, "age")
     fun blood(c: Context) = getSecure(c, "blood")
 
+    /** Legacy profile save used by SosScreen (name, yyyy-MM-dd dob, blood group). */
     fun saveProfile(c: Context, name: String, dob: String, blood: String) {
         putSecure(c, "name", name.trim())
         putSecure(c, "dob", dob.trim())
         putSecure(c, "blood", blood.trim())
     }
 
+    /** Full profile save writing both DOB and independent age. */
     fun saveProfile(c: Context, name: String, dob: String, age: String, blood: String) {
         putSecure(c, "name", name.trim())
         putSecure(c, "dob", dob.trim())
+        putSecure(c, "age", age.trim())
+        putSecure(c, "blood", blood.trim())
+    }
+
+    /**
+     * Onboarding profile save: stores name, independent age, and optional blood group without
+     * modifying or overwriting any existing DOB value in storage.
+     */
+    fun saveProfileWithAge(c: Context, name: String, age: String, blood: String) {
+        putSecure(c, "name", name.trim())
         putSecure(c, "age", age.trim())
         putSecure(c, "blood", blood.trim())
     }

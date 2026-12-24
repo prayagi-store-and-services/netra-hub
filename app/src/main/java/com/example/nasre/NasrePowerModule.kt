@@ -39,6 +39,8 @@ class NasrePowerModule(
     private fun restoreServices() {
         scope.launch {
             if (!com.example.monitoring.MonitoringPreference.isEnabled(context)) return@launch
+            if (!com.example.onboarding.OnboardingStore.isOnboardingComplete(context)) return@launch
+            if (!com.example.onboarding.OnboardingStore.hasLocationPermission(context)) return@launch
             // Restore required components
             val serviceIntent = Intent(context, NetraForegroundService::class.java)
             try {

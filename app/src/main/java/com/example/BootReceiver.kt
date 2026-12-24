@@ -9,6 +9,8 @@ import android.util.Log
 class BootReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
         if (!com.example.monitoring.MonitoringPreference.isEnabled(context)) return
+        if (!com.example.onboarding.OnboardingStore.isOnboardingComplete(context)) return
+        if (!com.example.onboarding.OnboardingStore.hasLocationPermission(context)) return
         val action = intent.action
         Log.d("BootReceiver", "Received broadcast action: $action")
         
