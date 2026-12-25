@@ -30,8 +30,8 @@ android {
     applicationId = "com.aistudio.netrasensorhub.kxmpzq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 88
-    versionName = "1.5.12"
+    versionCode = 89
+    versionName = "1.5.13"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
